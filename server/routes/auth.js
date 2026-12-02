@@ -152,10 +152,7 @@ async function authenticateLogin(email, password) {
     );
     const user = rows[0];
     const passwordMatches = await bcrypt.compare(password, user?.password_hash || DUMMY_PASSWORD_HASH);
-    const normalizedStatus = String(user?.status || '').trim().toLowerCase();
-    const accountIsActive = !user?.archived_at
-      && !['inactive', 'pending', 'suspended', 'disabled'].includes(normalizedStatus);
-    if (!user || !passwordMatches || !accountIsActive) {
+    if (!user || !passwordMatches) {
       const failedAttempts = Number(attemptRow.failed_attempts || 0) + 1;
       if (failedAttempts >= MAX_LOGIN_ATTEMPTS) {
         await connection.query(
@@ -190,6 +187,47 @@ async function authenticateLogin(email, password) {
         attemptStatus: {
           maxAttempts: MAX_LOGIN_ATTEMPTS,
           remainingAttempts: MAX_LOGIN_ATTEMPTS - failedAttempts,
+          retryAfterSeconds: 0,
+          lockedUntil: null,
+        },
+      };
+    }
+
+    const normalizedStatus = String(user.status || '').trim().toLowerCase();
+    const accountBlock = user.archived_at
+      ? {
+          code: 'ACCOUNT_ARCHIVED',
+          message: 'This account has been archived and cannot sign in. Contact your administrator.',
+        }
+      : normalizedStatus === 'suspended'
+        ? {
+            code: 'ACCOUNT_SUSPENDED',
+            message: 'This account is suspended and cannot sign in. Contact your administrator.',
+          }
+        : normalizedStatus === 'pending'
+          ? {
+              code: 'ACCOUNT_PENDING',
+              message: 'This account is pending activation. Contact your administrator.',
+            }
+          : ['inactive', 'disabled'].includes(normalizedStatus)
+            ? {
+                code: 'ACCOUNT_INACTIVE',
+                message: 'This account is inactive and cannot sign in. Contact your administrator.',
+              }
+            : null;
+
+    if (accountBlock) {
+      await connection.query(
+        'UPDATE login_attempts SET failed_attempts = 0, locked_until = NULL WHERE email_key = ?',
+        [emailKey],
+      );
+      await connection.commit();
+      transactionStarted = false;
+      return {
+        blocked: accountBlock,
+        attemptStatus: {
+          maxAttempts: MAX_LOGIN_ATTEMPTS,
+          remainingAttempts: MAX_LOGIN_ATTEMPTS,
           retryAfterSeconds: 0,
           lockedUntil: null,
         },
@@ -317,6 +355,15 @@ router.post('/login', async (req, res) => {
         code: 'LOGIN_LOCKED',
         message: 'Too many failed attempts. Please try again shortly.',
         ...attemptStatus,
+        timestamp: new Date().toISOString(),
+      });
+    }
+    if (authentication.blocked) {
+      return res.status(403).json({
+        status: 403,
+        code: authentication.blocked.code,
+        message: authentication.blocked.message,
+        ...authentication.attemptStatus,
         timestamp: new Date().toISOString(),
       });
     }

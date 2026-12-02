@@ -185,8 +185,37 @@ test('login failures return remaining attempts, enforce a server lockout, and re
   });
   const archivedLogin = await submitLogin('archived@example.com', validPassword);
   const archivedLoginBody = await archivedLogin.json();
-  assert.equal(archivedLogin.status, 401);
-  assert.equal(archivedLoginBody.code, 'INVALID_CREDENTIALS');
+  assert.equal(archivedLogin.status, 403);
+  assert.equal(archivedLoginBody.code, 'ACCOUNT_ARCHIVED');
+  assert.match(archivedLoginBody.message, /account has been archived/i);
+
+  users.set('suspended@example.com', {
+    id: 10,
+    first_name: 'Suspended',
+    last_name: 'User',
+    middle_initial: null,
+    email: 'suspended@example.com',
+    role: 'Health Worker',
+    status: 'Suspended',
+    archived_at: null,
+    school_id: 1,
+    group_id: null,
+    contact_number: null,
+    password_hash: await bcrypt.hash(validPassword, 4),
+    consent_accepted_at: new Date(),
+  });
+  const suspendedWrongPassword = await submitLogin('suspended@example.com', 'wrong-password');
+  const suspendedWrongPasswordBody = await suspendedWrongPassword.json();
+  assert.equal(suspendedWrongPasswordBody.code, 'INVALID_CREDENTIALS');
+  assert.equal(suspendedWrongPasswordBody.message, wrongBody.message);
+  assert.equal(suspendedWrongPasswordBody.remainingAttempts, wrongBody.remainingAttempts);
+
+  const suspendedLogin = await submitLogin('suspended@example.com', validPassword);
+  const suspendedLoginBody = await suspendedLogin.json();
+  assert.equal(suspendedLogin.status, 403);
+  assert.equal(suspendedLoginBody.code, 'ACCOUNT_SUSPENDED');
+  assert.match(suspendedLoginBody.message, /account is suspended/i);
+  assert.equal(suspendedLoginBody.remainingAttempts, 5);
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await submitLogin('missing@example.com', 'wrong-password');
